@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Zahlen · Krone der See</title>
+    <meta name="robots" content="noindex" />
+    <link rel="icon" type="image/png" href="favicon.png" />
+    <style>
+      :root { color-scheme: light; --ink: #102344; --paper: #fbf1df; --line: #c9b68f; --brass: #b08a3e; --soft: #5b6477; }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 'Avenir Next', Avenir, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif; }
+      main { max-width: 860px; margin-inline: auto; padding: 28px 20px 56px; }
+      h1, h2 { font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif; font-style: italic; line-height: 1.2; }
+      h1 { margin: 0 0 18px; font-size: 32px; }
+      h2 { margin: 32px 0 8px; font-size: 22px; }
+      form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+      label { display: grid; gap: 4px; width: fit-content; font-size: 14px; }
+      input, select, button { font: inherit; color: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fffaf0; }
+      button { background: #e8c77b; border-color: var(--brass); font-weight: 600; cursor: pointer; }
+      :focus-visible { outline: 3px solid #0b5fd0; outline-offset: 2px; }
+      .note { color: var(--soft); font-size: 14px; }
+      .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 0 0 8px; }
+      .tile { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fffaf0; }
+      .tile b { display: block; font-size: 30px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+      svg { display: block; width: 100%; height: auto; }
+      .axis { fill: var(--soft); font-size: 12px; }
+      .grid { stroke: var(--line); stroke-width: 1; }
+      table { border-collapse: collapse; width: 100%; max-width: 420px; font-variant-numeric: tabular-nums; }
+      th, td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+      td:last-child, th:last-child { text-align: right; }
+      .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 28px; align-items: start; margin-top: 12px; }
+      .legend { display: flex; gap: 18px; font-size: 14px; }
+      .legend i { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
+      [hidden] { display: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Wie viele spielen</h1>
+      <form id="ask">
+        <input type="text" name="username" value="zahlen" autocomplete="username" hidden />
+        <label>Schlüssel <input type="password" id="key" autocomplete="current-password" required /></label>
+        <button type="submit">Zeigen</button>
+      </form>
+      <p class="note" id="said" role="status"></p>
+      <div id="shown" hidden>
+        <div class="tiles" id="tiles"></div>
+        <p class="note">Ein Gerät zählt am Tag einmal. Die Tage sind UTC-Tage; der laufende Tag ist noch nicht abgeschlossen.</p>
+        <h2>Die letzten 90 Tage</h2>
+        <p class="legend"><span><i style="background: #102344"></i>Geräte</span><span><i style="background: #b08a3e"></i>davon mit neuem Spiel</span></p>
+        <div id="chart"></div>
+        <h2>Wie weit sie sind</h2>
+        <label>Tag <select id="day"></select></label>
+        <div class="lists" id="lists"></div>
+      </div>
+    </main>
+    <script>
+      const ADDRESS = 'https://sync.krone-der-see.de';
+      const $ = (id) => document.getElementById(id);
+      const el = (tag, text) => Object.assign(document.createElement(tag), text === undefined ? {} : { textContent: text });
+      const svg = (tag, attrs, text) => {
+        const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
+      const EMPTY = { devices: 0, begun: 0, acts: {}, ranks: {}, versions: {} };
+      const dayText = (day) => `${day.slice(8)}.${day.slice(5, 7)}.`;
+
+      function tiles(days, today) {
+        const week = days.slice(-7);
+        const sum = week.reduce((all, d) => all + d.devices, 0) / Math.max(1, week.length);
+        // Small numbers keep a decimal: three devices in a week are not none.
+        const mean = sum.toLocaleString('de', { maximumFractionDigits: sum < 10 ? 1 : 0 });
+        const tile = (figure, text) => {
+          const box = el('div');
+          box.className = 'tile';
+          box.append(el('b', String(figure)), text);
+          return box;
+        };
+        $('tiles').replaceChildren(tile(today.devices, 'Geräte heute, bisher'), tile(days.at(-1)?.devices ?? 0, 'Geräte gestern'), tile(mean, 'Geräte am Tag, Schnitt der letzten 7'), tile(week.reduce((sum, d) => sum + d.begun, 0), 'neue Spiele in 7 Tagen'));
+      }
+
+      function chart(days) {
+        const W = 820, H = 260, L = 40, R = 10, T = 12, B = 28;
+        const top = Math.max(4, ...days.map((d) => d.devices));
+        const step = Math.max(1, Math.ceil(top / 4));
+        const x = (i) => L + (i * (W - L - R)) / Math.max(1, days.length - 1);
+        const y = (n) => H - B - (n * (H - T - B)) / (step * 4);
+        const picture = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Geräte je Tag über die letzten 90 Tage' });
+        for (let n = 0; n <= 4; n++) {
+          picture.append(svg('line', { class: 'grid', x1: L, x2: W - R, y1: y(n * step), y2: y(n * step) }), svg('text', { class: 'axis', x: L - 6, y: y(n * step) + 4, 'text-anchor': 'end' }, String(n * step)));
+        }
+        days.forEach((d, i) => {
+          if (i % 15 === 0 || i === days.length - 1) picture.append(svg('text', { class: 'axis', x: x(i), y: H - 8, 'text-anchor': i === days.length - 1 ? 'end' : 'middle' }, dayText(d.day)));
+        });
+        const line = (pick, colour) => svg('polyline', { fill: 'none', stroke: colour, 'stroke-width': 2, 'stroke-linejoin': 'round', points: days.map((d, i) => `${x(i).toFixed(1)},${y(pick(d)).toFixed(1)}`).join(' ') });
+        picture.append(line((d) => d.begun, '#b08a3e'), line((d) => d.devices, '#102344'));
+        // A place to point at for each day, so its figures can be read off.
+        days.forEach((d, i) => {
+          const spot = svg('circle', { cx: x(i), cy: y(d.devices), r: 6, fill: 'transparent' });
+          spot.append(svg('title', {}, `${dayText(d.day)}: ${d.devices} Geräte, ${d.begun} mit neuem Spiel`));
+          picture.append(spot);
+        });
+        $('chart').replaceChildren(picture);
+      }
+
+      function lists(counted) {
+        const list = (title, counts, name) => {
+          const table = el('table');
+          const head = el('tr');
+          head.append(el('th', title), el('th', 'Geräte'));
+          table.append(head);
+          const keys = Object.keys(counts).sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
+          for (const key of keys) {
+            const row = el('tr');
+            row.append(el('td', name(key)), el('td', String(counts[key])));
+            table.append(row);
+          }
+          if (keys.length === 0) table.append(Object.assign(el('tr'), { innerHTML: '<td colspan="2">Niemand</td>' }));
+          return table;
+        };
+        $('lists').replaceChildren(list('Akt', counted.acts, (a) => (a === '0' ? 'ohne Geschichte' : `Akt ${a}`)), list('Rang', counted.ranks, (r) => `Rang ${Number(r) + 1}`), list('Version', counted.versions, (v) => v));
+      }
+
+      function show({ days, today }) {
+        // Every day of the ninety before today, also those on which nobody played.
+        const last = [];
+        for (let back = 90; back >= 1; back--) {
+          const day = new Date(Date.parse(today.day) - back * 86400000).toISOString().slice(0, 10);
+          last.push({ day, ...(days[day] ?? EMPTY) });
+        }
+        tiles(last, today);
+        chart(last);
+        const all = [today, ...last.toReversed()];
+        $('day').replaceChildren(...all.map((d, i) => Object.assign(el('option', i === 0 ? `${dayText(d.day)} (heute)` : dayText(d.day)), { value: d.day })));
+        $('day').onchange = () => lists(all.find((d) => d.day === $('day').value));
+        lists(today);
+        $('shown').hidden = false;
+      }
+
+      $('ask').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        $('said').textContent = 'Lade …';
+        try {
+          const answer = await fetch(`${ADDRESS}/v1/stats`, { headers: { Authorization: `Bearer ${$('key').value}` }, cache: 'no-store' });
+          if (!answer.ok) throw new Error(answer.status === 403 ? 'Der Schlüssel stimmt nicht.' : answer.status === 429 ? 'Zu viele Anfragen, warte eine Minute.' : `Der Dienst antwortet mit ${answer.status}.`);
+          show(await answer.json());
+          $('said').textContent = '';
+        } catch (error) {
+          $('shown').hidden = true;
+          $('said').textContent = error instanceof TypeError ? 'Der Dienst ist nicht zu erreichen.' : error.message;
+        }
+      });
+    </script>
+  </body>
+</html>
